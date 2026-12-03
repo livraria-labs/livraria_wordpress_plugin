@@ -82,6 +82,46 @@ class Api_Errors_Test extends Livraria_TestCase {
         $this->assertSame(403, $error['status']);
     }
 
+    public function test_global_filter_envelope_gives_the_validation_line_not_bad_request() {
+        // What the API's GlobalExceptionFilter really sends for a ValidationPipe 400
+        $this->routes['/public/awb/quotes'] = $this->json(400, array(
+            'statusCode' => 400,
+            'timestamp' => '2026-12-03T14:07:00.000Z',
+            'path' => '/public/awb/quotes',
+            'message' => array(
+                'message' => array('sender.address.county should not be empty'),
+                'error' => 'Bad Request',
+                'statusCode' => 400,
+            ),
+        ));
+        $client = $this->client();
+
+        $client->create_quote_request(array());
+        $this->assertSame('sender.address.county should not be empty', $client->last_error_message());
+    }
+
+    public function test_global_filter_envelope_with_a_string_message() {
+        $this->routes['/public/awb/quotes'] = $this->json(400, array(
+            'statusCode' => 400,
+            'message' => array('message' => 'Sender profile not found', 'error' => 'Bad Request', 'statusCode' => 400),
+        ));
+        $client = $this->client();
+
+        $client->create_quote_request(array());
+        $this->assertSame('Sender profile not found', $client->last_error_message());
+    }
+
+    public function test_global_filter_envelope_without_a_sentence_falls_back_to_the_phrase() {
+        $this->routes['/public/awb/quotes'] = $this->json(400, array(
+            'statusCode' => 400,
+            'message' => array('error' => 'Bad Request', 'statusCode' => 400),
+        ));
+        $client = $this->client();
+
+        $client->create_quote_request(array());
+        $this->assertSame('Bad Request', $client->last_error_message());
+    }
+
     public function test_top_level_error_when_message_is_missing() {
         $this->routes['/users/me'] = $this->json(500, array('statusCode' => 500, 'error' => 'Internal Server Error'));
         $client = $this->client();

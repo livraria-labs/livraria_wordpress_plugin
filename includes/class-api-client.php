@@ -569,8 +569,9 @@ class Livraria_API_Client {
 
     /**
      * The backend's own sentence in an error body, '' when it sent none.
-     * Precedence: nested envelope message.error; NestJS validation list
-     * message[] (first non-blank); string message; top-level error.
+     * Precedence: nested envelope message.error; a nested NestJS body
+     * (message.statusCode) read for its own message first; NestJS validation
+     * list message[] (first non-blank); string message; top-level error.
      *
      * @param mixed $data Decoded response body
      * @return string
@@ -582,10 +583,18 @@ class Livraria_API_Client {
         if (isset($data['message'])) {
             $message = $data['message'];
             if (is_array($message)) {
-                if (isset($message['error']) && is_string($message['error']) && trim($message['error']) !== '') {
-                    return trim($message['error']);
-                }
-                if (array_key_exists(0, $message)) {
+                if (!array_key_exists(0, $message)) {
+                    // A NestJS HttpException body (it carries statusCode) puts the
+                    // sentence in message and only the reason phrase ("Bad Request")
+                    // in error: read it like a top-level body.
+                    if (!isset($message['statusCode']) && isset($message['error']) && is_string($message['error']) && trim($message['error']) !== '') {
+                        return trim($message['error']);
+                    }
+                    $nested = self::backend_message($message);
+                    if ($nested !== '') {
+                        return $nested;
+                    }
+                } else {
                     foreach ($message as $item) {
                         if (is_string($item) && trim($item) !== '') {
                             return trim($item);
