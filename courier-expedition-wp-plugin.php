@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Livraria Shipping for WooCommerce
  * Description: Automatically create and manage shipping expeditions for WooCommerce orders via the Livraria courier API.
- * Version: 1.4.0
+ * Version: 1.4.1
  * Author: Livraria S.R.L.
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -17,7 +17,7 @@ if (!defined('ABSPATH')) {
 
 // Must equal the plugin header Version line above; deploy.sh refuses to
 // build when the two differ. Sent to the Livraria API in X-Livraria-Client.
-define('LIVRARIA_WC_PLUGIN_VERSION', '1.4.0');
+define('LIVRARIA_WC_PLUGIN_VERSION', '1.4.1');
 
 // Include required classes
 require_once plugin_dir_path(__FILE__) . 'includes/class-api-client.php';
@@ -1297,6 +1297,9 @@ class LivrariaPlugin {
         $sanitized['insurance_amount'] = floatval($data['insurance_amount'] ?? 0);
         $sanitized['open_on_delivery'] = filter_var($data['open_on_delivery'] ?? false, FILTER_VALIDATE_BOOLEAN);
         $sanitized['saturday_delivery'] = filter_var($data['saturday_delivery'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        if (!empty($data['sender_profile_id'])) {
+            $sanitized['sender_profile_id'] = sanitize_text_field($data['sender_profile_id']);
+        }
         if (isset($data['route'])) {
             $sanitized['route'] = self::sanitize_route($data['route']);
         }

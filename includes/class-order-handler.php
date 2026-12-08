@@ -11,7 +11,7 @@ class Livraria_Order_Handler {
     
     private $api_client;
     private $last_validation_errors = array();
-    /** @var array|false|null Sender profile of this run (false = none), see get_sender_profile_from_api() */
+    /** @var array|false|null Sender profiles of this run (false = none), see get_sender_profile_from_api() */
     private $sender_profile_memo = null;
     
     public function __construct($api_client) {
@@ -699,7 +699,7 @@ class Livraria_Order_Handler {
             return null;
         }
         if ($end === 'origin') {
-            $profile = $this->get_sender_profile_from_api();
+            $profile = $this->get_sender_profile_from_api(self::wanted_sender_profile_id($order));
             $profile = is_array($profile) ? $profile : array();
             $address = isset($profile['address']) && is_array($profile['address']) ? array_merge($profile, $profile['address']) : $profile;
             $parts = array($address['street'] ?? '', $address['streetNumber'] ?? '', $address['city'] ?? '', $address['county'] ?? '', $address['postcode'] ?? '');
@@ -1500,11 +1500,22 @@ class Livraria_Order_Handler {
      * @return array
      */
     private function prepare_quote_request_data($order, $custom_data = array(), $courier_ids = array(), $recipient = null) {
-        $sender_profile = $this->get_sender_profile_from_api();
+        $sender_profile = $this->get_sender_profile_from_api(self::wanted_sender_profile_id($order, $custom_data));
         $packages = $this->calculate_packages_from_order($order, $custom_data);
         $service_options = $this->get_service_options($order, $custom_data);
         $sender_obj = $this->build_sender($sender_profile);
         $sender_profile = $sender_profile ? (array) $sender_profile : $sender_profile;
+        if (!empty($sender_profile['id'])) {
+            $sender_obj['profileId'] = (string) $sender_profile['id'];
+        }
+
+        // The API refuses COD with no IBAN as a bare "Bad Request"; say which
+        // profile lacks it before asking (Ingardena, 03/12: the quote used the
+        // newest profile, which had none, not the shop's default)
+        $iban_problem = self::cod_iban_problem($service_options, $sender_profile);
+        if ($iban_problem !== '') {
+            throw new Exception($iban_problem);
+        }
         
         // Build recipient object (build_recipient() stops on an unusable phone)
         $recipient_obj = $recipient !== null ? $recipient : $this->build_recipient($order);
@@ -1538,10 +1549,11 @@ class Livraria_Order_Handler {
      */
     public function checkout_sender() {
         $profiles = Livraria_API_Client::cached_sender_profiles();
+        $default_id = (string) get_option('livraria_default_sender_profile_id', '');
         if (is_array($profiles)) {
-            $profile = isset($profiles[0]) && is_array($profiles[0]) ? $profiles[0] : (empty($profiles) ? null : $profiles);
+            $profile = self::pick_sender_profile(isset($profiles[0]) ? $profiles : array($profiles), $default_id);
         } else {
-            $profile = $this->get_sender_profile_from_api();
+            $profile = $this->get_sender_profile_from_api($default_id);
         }
         try {
             return $this->build_sender($profile);
@@ -1556,27 +1568,72 @@ class Livraria_Order_Handler {
      * 
      * @return array|null Sender profile data or null if not available
      */
-    private function get_sender_profile_from_api() {
+    private function get_sender_profile_from_api($wanted_id = '') {
         // One request per run: every route quoted at once uses the same sender
-        if ($this->sender_profile_memo !== null) {
-            return $this->sender_profile_memo === false ? null : $this->sender_profile_memo;
+        if ($this->sender_profile_memo === null) {
+            $profiles = $this->api_client->get_sender_profile();
+            $this->sender_profile_memo = false;
+            if ($profiles !== false && !is_wp_error($profiles) && is_array($profiles) && !empty($profiles)) {
+                $this->sender_profile_memo = isset($profiles[0]) ? $profiles : array($profiles);
+            }
         }
-        $sender_profile = $this->api_client->get_sender_profile();
-        $this->sender_profile_memo = false;
-        if ($sender_profile !== false && !is_wp_error($sender_profile)) {
-            $this->sender_profile_memo = (is_array($sender_profile) && isset($sender_profile[0])) ? $sender_profile[0] : (is_array($sender_profile) ? $sender_profile : false);
+        return $this->sender_profile_memo === false ? null : self::pick_sender_profile($this->sender_profile_memo, $wanted_id);
+    }
+
+    /**
+     * The profile with the wanted id, else the first (the newest)
+     *
+     * @param array $profiles List of sender profiles
+     * @param string $wanted_id
+     * @return array|null
+     */
+    public static function pick_sender_profile($profiles, $wanted_id) {
+        $profiles = array_values(array_filter((array) $profiles, 'is_array'));
+        if ((string) $wanted_id !== '') {
+            foreach ($profiles as $profile) {
+                if (isset($profile['id']) && (string) $profile['id'] === (string) $wanted_id) {
+                    return $profile;
+                }
+            }
         }
-        
-        if ($sender_profile === false || is_wp_error($sender_profile)) {
-            return null;
+        return $profiles[0] ?? null;
+    }
+
+    /**
+     * The sender profile a quote for this order uses: the panel's choice, then
+     * the one saved on the order, then the shop's default
+     *
+     * @param mixed $order WC_Order or order id
+     * @param array $custom_data
+     * @return string Empty when none is set
+     */
+    public static function wanted_sender_profile_id($order, $custom_data = array()) {
+        if (!empty($custom_data['sender_profile_id'])) {
+            return (string) $custom_data['sender_profile_id'];
         }
-        
-        // Handle array of profiles - use first one
-        if (is_array($sender_profile) && isset($sender_profile[0])) {
-            return $sender_profile[0];
+        $saved = self::get_order_meta($order, '_livraria_sender_profile_id');
+        if (!empty($saved)) {
+            return (string) $saved;
         }
-        
-        return is_array($sender_profile) ? $sender_profile : null;
+        return (string) get_option('livraria_default_sender_profile_id', '');
+    }
+
+    /**
+     * Why a COD quote cannot go out with this profile ('' when it can)
+     *
+     * @param array $service_options get_service_options() result
+     * @param array|null $sender_profile
+     * @return string
+     */
+    public static function cod_iban_problem($service_options, $sender_profile) {
+        if ((float) ($service_options['cod_amount'] ?? 0) <= 0) {
+            return '';
+        }
+        if (is_array($sender_profile) && !empty($sender_profile['codIban'])) {
+            return '';
+        }
+        $name = is_array($sender_profile) && !empty($sender_profile['name']) ? ' "' . $sender_profile['name'] . '"' : '';
+        return 'Cash on delivery needs an IBAN, and the sender profile' . $name . ' has none. Add the COD IBAN to this profile in Livraria (Account > Sender profiles), or pick a profile that has one.';
     }
     
     /**
@@ -1588,7 +1645,7 @@ class Livraria_Order_Handler {
      * @throws Exception If required address fields are missing
      */
     private function get_sender_address() {
-        $sender_profile = $this->get_sender_profile_from_api();
+        $sender_profile = $this->get_sender_profile_from_api((string) get_option('livraria_default_sender_profile_id', ''));
         
         // If we have a sender profile from API, use it
         if ($sender_profile) {
@@ -1722,7 +1779,7 @@ class Livraria_Order_Handler {
      * @return array
      */
     private function get_sender_info() {
-        $sender_profile = $this->get_sender_profile_from_api();
+        $sender_profile = $this->get_sender_profile_from_api((string) get_option('livraria_default_sender_profile_id', ''));
         
         // If we have a sender profile from API, use it
         if ($sender_profile) {

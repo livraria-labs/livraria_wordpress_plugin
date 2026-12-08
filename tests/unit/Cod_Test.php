@@ -69,13 +69,58 @@ class Cod_Test extends Livraria_Quote_Flow_TestCase {
         $this->assertArrayNotHasKey('cod', $this->service_for($this->order(808, array('payment_method' => 'cod')), array('cod_amount' => 0)));
     }
 
-    public function test_no_iban_on_the_profile_means_no_bank_account() {
-        $this->routes['/users/me/sender-profile'] = $this->json(200, array(
-            'id' => 'sp-invented-2', 'name' => 'Magazin Exemplu SRL', 'email' => 'expeditor@example.com',
+    private function profile($id, $name, $iban = null) {
+        $profile = array(
+            'id' => $id, 'name' => $name, 'email' => 'expeditor@example.com',
             'phoneCountryCode' => '+40', 'phoneNSN' => '700000002',
             'country' => 'Romania', 'county' => 'Bucuresti', 'city' => 'Bucuresti', 'postcode' => '010101', 'street' => 'Strada Exemplu 2',
+        );
+        if ($iban !== null) {
+            $profile['codIban'] = $iban;
+        }
+        return $profile;
+    }
+
+    public function test_cod_on_a_profile_without_an_iban_stops_before_the_api() {
+        $this->routes['/users/me/sender-profile'] = $this->json(200, $this->profile('sp-invented-2', 'Depozit Fara Cont'));
+        $result = $this->handler()->get_quotes_for_order($this->order(809, array('payment_method' => 'cod', 'total' => '20'))->get_id());
+        $this->assertFalse($result['success']);
+        $this->assertStringContainsString('Cash on delivery needs an IBAN', $result['message']);
+        $this->assertStringContainsString('"Depozit Fara Cont"', $result['message']);
+        $this->assertNull($this->sent('/public/awb/quotes'));
+    }
+
+    public function test_a_prepaid_order_quotes_on_a_profile_without_an_iban() {
+        $this->routes['/users/me/sender-profile'] = $this->json(200, $this->profile('sp-invented-2', 'Depozit Fara Cont'));
+        $this->assertArrayNotHasKey('cod', $this->service_for($this->order(810, array('payment_method' => 'bacs'))));
+    }
+
+    // Ingardena, 03/12: the newest profile had no IBAN, the default one did
+    public function test_the_default_profile_is_quoted_not_the_newest() {
+        $this->routes['/users/me/sender-profile'] = $this->json(200, array(
+            $this->profile('sp-newest', 'Depozit Nou'),
+            $this->profile('sp-default', 'Magazin Exemplu SRL', 'RO49AAAA1B31007593840000'),
         ));
-        $service = $this->service_for($this->order(809, array('payment_method' => 'cod', 'total' => '20')));
-        $this->assertEquals(array('amount' => 20, 'collector' => 'CLIENT'), $service['cod']);
+        update_option('livraria_default_sender_profile_id', 'sp-default');
+        $service = $this->service_for($this->order(811, array('payment_method' => 'cod', 'total' => '20')));
+        $this->assertSame('RO49AAAA1B31007593840000', $service['cod']['bankAccount']);
+        $this->assertSame('sp-default', $this->sent('/public/awb/quotes')['sender']['profileId']);
+    }
+
+    public function test_the_panel_choice_wins_over_the_default() {
+        $this->routes['/users/me/sender-profile'] = $this->json(200, array(
+            $this->profile('sp-default', 'Magazin Exemplu SRL', 'RO49AAAA1B31007593840000'),
+            $this->profile('sp-chosen', 'Depozit Ales', 'RO00XXXX0000000000000000'),
+        ));
+        update_option('livraria_default_sender_profile_id', 'sp-default');
+        $service = $this->service_for($this->order(812), array('cod_amount' => 30, 'sender_profile_id' => 'sp-chosen'));
+        $this->assertSame('RO00XXXX0000000000000000', $service['cod']['bankAccount']);
+        $this->assertSame('sp-chosen', $this->sent('/public/awb/quotes')['sender']['profileId']);
+    }
+
+    public function test_an_unknown_default_falls_back_to_the_first_profile() {
+        $this->assertSame('a', Livraria_Order_Handler::pick_sender_profile(array(array('id' => 'a'), array('id' => 'b')), 'gone')['id']);
+        $this->assertSame('b', Livraria_Order_Handler::pick_sender_profile(array(array('id' => 'a'), array('id' => 'b')), 'b')['id']);
+        $this->assertNull(Livraria_Order_Handler::pick_sender_profile(array(), 'b'));
     }
 }

@@ -588,7 +588,8 @@ jQuery(document).ready(function($) {
             insurance_amount:    parseFloat($('input[name="insurance_amount"]').val()),
             open_on_delivery:    $('input[name="open_on_delivery"]').is(':checked') ? 1 : 0,
             saturday_delivery:   $('input[name="saturday_delivery"]').is(':checked') ? 1 : 0,
-            route:               routeForRequest()
+            route:               routeForRequest(),
+            sender_profile_id:   $('#livraria-sender-profile-select').val() || ''
         };
 
         $.ajax({

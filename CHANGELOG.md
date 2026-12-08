@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-08
+
+### Fixed
+- Quotes use the sender profile chosen on the order screen, else the shop's default profile (Settings > Livraria), and send its id (`sender.profileId`). They used the newest profile, so a shop whose newest profile had no IBAN could not quote a COD order even though its default profile had one.
+- A COD order whose sender profile has no COD IBAN stops before calling Livraria, with a message naming the profile, instead of "Could not get quotes: Bad Request".
+- Errors from the API show their reason: a 400 nests it under `message.message`, which the plugin skipped in favour of `message.error` ("Bad Request").
+
 ## [1.4.0] - 2026-11-18
 
 ### Added
